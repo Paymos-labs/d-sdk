@@ -1,0 +1,17 @@
+{
+  "name": "paymos-sdk",
+  "description": "Official Paymos Merchant API SDK for D — non-custodial stablecoin payments (USDT, USDC, USD1, DAI, XAUT) across 13 blockchains.",
+  "homepage": "https://paymos.io",
+  "authors": [
+    "Paymos Labs"
+  ],
+  "copyright": "Copyright © 2026 Paymos Labs",
+  "license": "MIT",
+  "targetType": "library",
+  "sourcePaths": [
+    "source"
+  ],
+  "importPaths": [
+    "source"
+  ]
+}
