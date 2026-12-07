@@ -4,14 +4,15 @@ import std.algorithm : canFind;
 import std.base64 : Base64;
 import std.conv : to;
 import std.datetime.systime : Clock;
+import std.digest : toHexString, LetterCase;
 import std.digest.hmac : hmac;
-import std.digest.sha : SHA256;
+import std.digest.sha : SHA256, sha256Of;
 import std.exception : enforce;
 import std.json : JSONValue, parseJSON;
-import std.net.curl : HTTP, HTTPStatusException;
+import std.net.curl : HTTP;
 import std.string : strip, toUpper;
 
-/// Default Paymos Merchant API base URL.
+/// Default Paymos Merchant API base URL (shared by Sandbox pk_test_* and Production pk_live_*).
 enum string DEFAULT_BASE_URL = "https://api.paymos.io";
 
 /// Supported canonical Paymos mainnet deposit networks.
@@ -20,7 +21,7 @@ enum string[] SUPPORTED_NETWORKS = [
     "OPTIMISM", "BASE", "TON", "AVAX", "SOL", "NEAR", "SUI", "PLASMA"
 ];
 
-/// Input parameters for creating a hosted Paymos stablecoin invoice.
+/// Input parameters for creating a hosted Paymos invoice (`POST /v1/invoices`).
 struct CreateInvoiceParams
 {
     string projectId;
@@ -40,13 +41,20 @@ struct InvoiceResponse
     JSONValue raw;
 }
 
-/// Build the Paymos v1 canonical string-to-sign for API requests.
+/// Build the canonical Paymos v1 string-to-sign:
+/// `{timestamp}\n{UPPERCASE_METHOD}\n{path}\n{query_with_optional_leading_question_mark}\n{body_sha256_hex_or_empty}`
 string buildStringToSign(long timestamp, string method, string path, string query, string bodyContent) pure @safe
 {
-    return timestamp.to!string ~ "\n" ~ method ~ "\n" ~ path ~ "\n" ~ query ~ "\n" ~ bodyContent;
+    string bodyHash = "";
+    if (bodyContent.length > 0)
+    {
+        auto hash = sha256Of(cast(const(ubyte)[]) bodyContent);
+        bodyHash = hash[].toHexString!(LetterCase.lower).idup;
+    }
+    return timestamp.to!string ~ "\n" ~ method.toUpper() ~ "\n" ~ path ~ "\n" ~ query ~ "\n" ~ bodyHash;
 }
 
-/// Compute the Paymos API HMAC-SHA256 Base64 signature header value.
+/// Compute the canonical Paymos API Authorization header (`HMAC-SHA256 {api_key}:{base64_signature}`).
 string computeAuthorizationHeader(
     string apiKey,
     string apiSecret,
@@ -62,7 +70,7 @@ string computeAuthorizationHeader(
         .put(cast(const(ubyte)[]) message)
         .finish();
     auto sig = Base64.encode(digest[]);
-    return "Paymos " ~ apiKey ~ ":" ~ sig;
+    return "HMAC-SHA256 " ~ apiKey ~ ":" ~ sig;
 }
 
 /// Official D client for the Paymos Merchant API (https://paymos.io/docs/server-sdks).
@@ -88,7 +96,7 @@ class PaymosClient
         }
     }
 
-    /// Create a hosted stablecoin invoice (`POST /v1/invoices`).
+    /// Create a hosted invoice (`POST /v1/invoices`).
     InvoiceResponse createInvoice(CreateInvoiceParams params)
     {
         enforce(params.projectId.strip().length > 0, "projectId is required.");
@@ -150,24 +158,24 @@ class PaymosClient
     private JSONValue request(string method, string path, string query, string bodyContent)
     {
         auto ts = Clock.currTime().toUnixTime();
-        auto authHeader = computeAuthorizationHeader(apiKey, apiSecret, ts, method, path, query, bodyContent);
+        string signedQuery = (query.length > 0 && query[0] != '?') ? ("?" ~ query) : query;
+        auto authHeader = computeAuthorizationHeader(apiKey, apiSecret, ts, method, path, signedQuery, bodyContent);
 
-        auto url = baseUrl ~ path;
-        if (query.length > 0)
-        {
-            url ~= "?" ~ query;
-        }
+        auto url = baseUrl ~ path ~ signedQuery;
 
         string responseBody;
         auto http = HTTP(url);
         http.addRequestHeader("Authorization", authHeader);
-        http.addRequestHeader("X-Paymos-Timestamp", ts.to!string);
+        http.addRequestHeader("X-Request-Timestamp", ts.to!string);
         http.addRequestHeader("Accept", "application/json");
         if (method == "POST")
         {
             http.method = HTTP.Method.post;
-            http.addRequestHeader("Content-Type", "application/json");
-            http.setPostData(bodyContent, "application/json");
+            if (bodyContent.length > 0)
+            {
+                http.addRequestHeader("Content-Type", "application/json");
+                http.setPostData(bodyContent, "application/json");
+            }
         }
         else
         {
@@ -185,14 +193,24 @@ class PaymosClient
 
 unittest
 {
-    auto header = computeAuthorizationHeader("pk_test", "sk_test", 1700000000, "GET", "/v1/system/time");
-    assert(header.length > "Paymos pk_test:".length);
-    assert(header[0 .. 15] == "Paymos pk_test:");
+    // Canonical Paymos SDK conformance vectors (plugins/sdk-conformance/contract.json)
+    assert(
+        computeAuthorizationHeader("pk_test_key", "sk_test_secret", 1700000000, "POST", "/v1/invoices", "", `{"amount":"10.00"}`)
+        == "HMAC-SHA256 pk_test_key:AS+pbf8GlSGee9Oh5XhpasBpXB488AGEoqjDMx+dwak="
+    );
+    assert(
+        computeAuthorizationHeader("pk_test_key", "sk_test_secret", 1700000000, "POST", "/v1/invoices/inv_74BPZFhr9qy9Uz2fbRkdJX/cancel", "", "")
+        == "HMAC-SHA256 pk_test_key:3vOr/bIyVDPQWapX33E1H5tdzAseP+orHIX0q/HNuR8="
+    );
+    assert(
+        computeAuthorizationHeader("pk_test_key", "sk_test_secret", 1700000000, "GET", "/v1/invoices", "?limit=50&project_id=prj%2Fa&status=paid&status=paid_over", "")
+        == "HMAC-SHA256 pk_test_key:O8M5GGSzzJAgj5w1jDViIWS4njJvohvnZi7+twuG+e0="
+    );
 
     auto parsed = PaymosClient.parseInvoiceResponse(parseJSON(
-        `{"invoice_id":"inv_d_1","payment_url":"https://checkout.paymos.io/inv_d_1","status":"awaiting_client"}`
+        `{"invoice_id":"inv_d_1","payment_url":"https://pay.paymos.io/i/inv_d_1","status":"awaiting_client"}`
     ));
     assert(parsed.invoiceId == "inv_d_1");
-    assert(parsed.paymentUrl == "https://checkout.paymos.io/inv_d_1");
+    assert(parsed.paymentUrl == "https://pay.paymos.io/i/inv_d_1");
     assert(parsed.status == "awaiting_client");
 }

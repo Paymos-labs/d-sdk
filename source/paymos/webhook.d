@@ -88,11 +88,13 @@ bool verifyWebhookSignature(
 
 unittest
 {
-    enum secret = "whsec_d_sdk_test";
-    enum ts = 1765000000L;
-    enum bodyJson = `{"event_id":"evt_1","event_type":"invoice.paid","data":{"invoice_id":"inv_1"}}`;
-    auto sig = computeWebhookSignatureHex(secret, ts, bodyJson);
-    auto header = "t=1765000000,v1=0000000000000000000000000000000000000000000000000000000000000000,v1=" ~ sig;
+    // Canonical dual-v1 webhook vector (plugins/sdk-conformance/contract.json)
+    enum secret = "whsec_test_secret";
+    enum ts = 1700000000L;
+    enum bodyJson = `{"event_id":"evt_123","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_123"}}`;
+    enum expected = "8f62822925c2d12af1b822edcc1e9392ce064c20d003cbbc11f131485348005b";
+    assert(computeWebhookSignatureHex(secret, ts, bodyJson) == expected);
+    enum header = "t=1700000000,v1=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,v1=" ~ expected;
 
     assert(verifyWebhookSignature(secret, header, bodyJson, 300, ts));
     assert(!verifyWebhookSignature(secret, header, bodyJson ~ " ", 300, ts));

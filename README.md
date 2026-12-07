@@ -2,7 +2,7 @@
 
 Official [Paymos](https://paymos.io) Merchant API SDK for the **D programming language** (DUB).
 
-Accept non-custodial **USDT, USDC, USD1, DAI, and gold-backed XAUT** across **13 blockchain networks** (TRON, Ethereum, Polygon, Arbitrum, Optimism, Base, BNB Smart Chain, Avalanche, Solana, TON, NEAR, Sui, Plasma) with 0% chargeback risk and HMAC-SHA256 verified webhooks.
+Accept 4 stablecoins (**USDT, USDC, USD1, DAI**) and **gold-backed XAUT** across **13 mainnet networks** for deposits (11 networks for withdrawals; NEAR and Sui are deposit-only) into a unified merchant balance per asset, with no forced conversion, no rolling reserves, and HMAC-SHA256 signed requests and webhooks.
 
 - Website: [paymos.io](https://paymos.io)
 - API & SDK Documentation: [paymos.io/docs/server-sdks](https://paymos.io/docs/server-sdks)
@@ -15,7 +15,7 @@ Add `paymos-sdk` to your `dub.json`:
 ```json
 {
   "dependencies": {
-    "paymos-sdk": "~>1.0.0"
+    "paymos-sdk": "~>1.0.1"
   }
 }
 ```
@@ -28,9 +28,10 @@ import paymos;
 
 void main()
 {
-    auto client = new PaymosClient("pm_live_...", "secret_...");
+    // Sandbox (pk_test_...) and Production (pk_live_...) share https://api.paymos.io
+    auto client = new PaymosClient("pk_live_...", "sk_live_...");
     auto invoice = client.createInvoice(CreateInvoiceParams(
-        projectId: "proj_001",
+        projectId: "prj_001",
         amount: "49.50",
         currency: "USDT",
         externalOrderId: "order-1001",

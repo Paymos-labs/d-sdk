@@ -1,6 +1,6 @@
 {
   "name": "paymos-sdk",
-  "description": "Official Paymos Merchant API SDK for D — non-custodial stablecoin payments (USDT, USDC, USD1, DAI, XAUT) across 13 blockchains.",
+  "description": "Official Paymos Merchant API SDK for D — accept USDT, USDC, USD1, DAI, and gold-backed XAUT across 13 mainnet networks.",
   "homepage": "https://paymos.io",
   "authors": [
     "Paymos Labs"
