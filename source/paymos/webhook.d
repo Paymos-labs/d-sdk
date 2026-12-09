@@ -5,7 +5,6 @@ import std.datetime.systime : Clock;
 import std.digest : toHexString, LetterCase;
 import std.digest.hmac : hmac;
 import std.digest.sha : SHA256;
-import std.math : abs;
 import std.string : split, strip, toLower;
 
 /// Constant-time string comparison for HMAC digests.
@@ -31,6 +30,39 @@ string computeWebhookSignatureHex(string secret, long timestamp, string rawBody)
     return digest[].toHexString!(LetterCase.lower).idup;
 }
 
+private bool parseStrictTimestamp(string raw, out long result) pure @safe nothrow
+{
+    result = 0;
+    if (raw.length == 0 || raw.length > 12)
+        return false;
+    if (raw.length > 1 && raw[0] == '0')
+        return false;
+    long acc = 0;
+    foreach (char c; raw)
+    {
+        if (c < '0' || c > '9')
+            return false;
+        acc = acc * 10 + (c - '0');
+    }
+    result = acc;
+    return true;
+}
+
+private bool isHex64(string raw) pure @safe nothrow
+{
+    if (raw.length != 64)
+        return false;
+    foreach (char c; raw)
+    {
+        const bool ok = (c >= '0' && c <= '9')
+            || (c >= 'a' && c <= 'f')
+            || (c >= 'A' && c <= 'F');
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
 /// Verify a Paymos `X-Webhook-Signature` header (`t=<unix>,v1=<hex>`) with dual-v1 rotation support.
 bool verifyWebhookSignature(
     string secret,
@@ -40,44 +72,53 @@ bool verifyWebhookSignature(
     long nowUnix = 0
 ) @safe
 {
-    if (secret.strip().length == 0 || signatureHeader.strip().length == 0)
+    if (toleranceSeconds <= 0)
+        return false;
+    auto cleanSecret = secret.strip();
+    if (cleanSecret.length == 0 || signatureHeader.strip().length == 0)
         return false;
 
-    long timestamp = -1;
+    bool hasTimestamp = false;
+    long timestamp = 0;
     string[] candidates;
 
     foreach (part; signatureHeader.split(","))
     {
-        auto kv = part.strip().split("=");
+        auto trimmedPart = part.strip();
+        if (trimmedPart.length == 0)
+            continue;
+        auto kv = trimmedPart.split("=");
         if (kv.length != 2)
             continue;
         auto key = kv[0].strip();
         auto val = kv[1].strip();
         if (key == "t")
         {
-            try
-            {
-                timestamp = val.to!long;
-            }
-            catch (Exception)
-            {
+            if (hasTimestamp)
                 return false;
-            }
+            if (!parseStrictTimestamp(val, timestamp))
+                return false;
+            hasTimestamp = true;
         }
-        else if (key == "v1" && val.length > 0)
+        else if (key == "v1" && isHex64(val))
         {
+            if (candidates.length >= 16)
+                return false;
             candidates ~= val.toLower();
         }
     }
 
-    if (timestamp <= 0 || candidates.length == 0)
+    if (!hasTimestamp || timestamp <= 0 || candidates.length == 0)
         return false;
 
     long current = nowUnix > 0 ? nowUnix : Clock.currTime().toUnixTime();
-    if (abs(current - timestamp) > toleranceSeconds)
+    const ulong diff = (current >= timestamp)
+        ? (cast(ulong) current - cast(ulong) timestamp)
+        : (cast(ulong) timestamp - cast(ulong) current);
+    if (diff > cast(ulong) toleranceSeconds)
         return false;
 
-    auto expected = computeWebhookSignatureHex(secret.strip(), timestamp, rawBody);
+    auto expected = computeWebhookSignatureHex(cleanSecret, timestamp, rawBody);
     foreach (cand; candidates)
     {
         if (constantTimeEqual(expected, cand))
@@ -99,4 +140,13 @@ unittest
     assert(verifyWebhookSignature(secret, header, bodyJson, 300, ts));
     assert(!verifyWebhookSignature(secret, header, bodyJson ~ " ", 300, ts));
     assert(!verifyWebhookSignature(secret, header, bodyJson, 300, ts + 600));
+    assert(!verifyWebhookSignature(secret, header, bodyJson, 0, ts));
+    assert(!verifyWebhookSignature(secret, header, bodyJson, -1, ts));
+    assert(!verifyWebhookSignature(secret, "t=1700000000," ~ header, bodyJson, 300, ts));
+    assert(!verifyWebhookSignature(secret, "t=-9223372036854775808,v1=" ~ expected, bodyJson, 300, ts));
+    assert(!verifyWebhookSignature(secret, "t=+1700000000,v1=" ~ expected, bodyJson, 300, ts));
+    assert(!verifyWebhookSignature(secret, "t=1_700_000_000,v1=" ~ expected, bodyJson, 300, ts));
+    assert(!verifyWebhookSignature(secret, "t=0x6553f100,v1=" ~ expected, bodyJson, 300, ts));
+    assert(!verifyWebhookSignature(secret, "t=01700000000,v1=" ~ expected, bodyJson, 300, ts));
+    assert(!verifyWebhookSignature(secret, "t=9999999999999,v1=" ~ expected, bodyJson, 300, ts));
 }
