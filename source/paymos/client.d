@@ -171,28 +171,38 @@ private bool isNonPublicIpv6Groups(const ref ushort[8] g) pure @safe nothrow @no
     return false;
 }
 
-/// Validate that `baseUrl` is a strict public `https://` URL without userinfo, query, fragment, or control chars.
+/// Validate that `baseUrl` is a strict public `https://` origin without percent-encoding, path, userinfo, query, fragment, or control chars.
 package string validateBaseUrl(string raw) pure @safe
 {
     enforce(!hasControlChars(raw), "PaymosClient baseUrl must not contain control characters.");
+    enforce(!raw.canFind('%'), "PaymosClient baseUrl must not contain percent-encoding ('%').");
     auto trimmed = raw.strip();
     if (trimmed.length == 0)
         return DEFAULT_BASE_URL;
-
-    while (trimmed.length > 0 && trimmed[$ - 1] == '/')
-        trimmed = trimmed[0 .. $ - 1];
 
     auto lower = trimmed.toLower();
     enforce(lower.startsWith("https://"), "PaymosClient baseUrl must use the https:// scheme.");
     auto rest = trimmed["https://".length .. $];
     enforce(rest.length > 0, "PaymosClient baseUrl must specify a host.");
-    enforce(!rest.canFind('?') && !rest.canFind('#') && !rest.canFind('\\') && !rest.canFind(' '),
-        "PaymosClient baseUrl must not contain query, fragment, backslash, or whitespace.");
+    enforce(!rest.canFind('?') && !rest.canFind('#') && !rest.canFind('@') && !rest.canFind('\\') && !rest.canFind(' '),
+        "PaymosClient baseUrl must not contain userinfo, query, fragment, backslash, or whitespace.");
 
     auto slashIdx = rest.indexOf('/');
-    auto authority = slashIdx >= 0 ? rest[0 .. slashIdx] : rest;
+    string authority;
+    string normalized;
+    if (slashIdx >= 0)
+    {
+        auto rawPath = rest[slashIdx .. $];
+        enforce(rawPath == "/", "PaymosClient baseUrl must not include a path.");
+        authority = rest[0 .. slashIdx];
+        normalized = trimmed[0 .. $ - 1];
+    }
+    else
+    {
+        authority = rest;
+        normalized = trimmed;
+    }
     enforce(authority.length > 0, "PaymosClient baseUrl must specify a non-empty host.");
-    enforce(!authority.canFind('@'), "PaymosClient baseUrl must not embed userinfo credentials.");
 
     string host;
     string portStr;
@@ -248,7 +258,7 @@ package string validateBaseUrl(string raw) pure @safe
         enforce(port >= 1 && port <= 65535, "PaymosClient baseUrl port out of range.");
     }
 
-    return trimmed;
+    return normalized;
 }
 
 /// Validate `invoiceId` to prevent path traversal and header/query injection (`^[A-Za-z0-9_-]{1,128}$`).
@@ -466,7 +476,10 @@ unittest
     assert(parsed.status == "awaiting_client");
 
     import std.exception : assertThrown;
+    assert(validateBaseUrl("https://api.paymos.io") == "https://api.paymos.io");
     assert(validateBaseUrl("https://api.paymos.io/") == "https://api.paymos.io");
+    assert(validateBaseUrl("https://api.paymos.io:8443/") == "https://api.paymos.io:8443");
+    assert(validateBaseUrl("https://[2606:4700:4700::1111]/") == "https://[2606:4700:4700::1111]");
     assert(validateBaseUrl("") == DEFAULT_BASE_URL);
     assertThrown(validateBaseUrl("http://api.paymos.io"));
     assertThrown(validateBaseUrl("file:///etc/passwd"));
@@ -476,6 +489,18 @@ unittest
     assertThrown(validateBaseUrl("https://localhost"));
     assertThrown(validateBaseUrl("https://api.paymos.io:abc"));
     assertThrown(validateBaseUrl("https://api.paymos.io\r\nX-Test: 1"));
+    assertThrown(validateBaseUrl("https://%6c%6f%63%61%6c%68%6f%73%74"));
+    assertThrown(validateBaseUrl("https://%31%32%37.0.0.1"));
+    assertThrown(validateBaseUrl("https://api.paymos.io%2Fevil.example"));
+    assertThrown(validateBaseUrl("https://api.paymos.io/%2e%2e"));
+    assertThrown(validateBaseUrl("https://api.paymos.io/prefix"));
+    assertThrown(validateBaseUrl("https://api.paymos.io/v1"));
+    assertThrown(validateBaseUrl("https://api.paymos.io/v1/"));
+    assertThrown(validateBaseUrl("https://api.paymos.io//"));
+    assertThrown(validateBaseUrl("https://api.paymos.io///"));
+    assertThrown(validateBaseUrl("https:///"));
+    assertThrown(validateBaseUrl("https://[2606:4700:4700::1111]//"));
+    assertThrown(validateBaseUrl("https://[2606:4700:4700::1111]/v1"));
     assert(validateInvoiceId("inv_abc-123") == "inv_abc-123");
     assertThrown(validateInvoiceId("../withdrawals"));
     assertThrown(validateInvoiceId("inv_1/cancel"));
